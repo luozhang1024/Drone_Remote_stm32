@@ -211,6 +211,7 @@ static void SetSysClock(void);
   */
 void SystemInit (void)
 {
+  //1. 把RCC恢复成默认状态
   /* Reset the RCC clock configuration to the default reset state(for debug purpose) */
   /* Set HSION bit */
   RCC->CR |= (uint32_t)0x00000001;
@@ -256,7 +257,7 @@ void SystemInit (void)
     SystemInit_ExtMemCtl(); 
   #endif /* DATA_IN_ExtSRAM */
 #endif 
-
+//2.调用如下函数配置到目标频率
   /* Configure the System clock frequency, HCLK, PCLK2 and PCLK1 prescalers */
   /* Configure the Flash Latency cycles and enable prefetch buffer */
   SetSysClock();
@@ -306,7 +307,6 @@ void SystemInit (void)
 void SystemCoreClockUpdate (void)
 {
   uint32_t tmp = 0, pllmull = 0, pllsource = 0;
-
 #ifdef  STM32F10X_CL
   uint32_t prediv1source = 0, prediv1factor = 0, prediv2factor = 0, pll2mull = 0;
 #endif /* STM32F10X_CL */
@@ -990,12 +990,13 @@ static void SetSysClockTo72(void)
   
   /* SYSCLK, HCLK, PCLK2 and PCLK1 configuration ---------------------------*/    
   /* Enable HSE */    
+  //打开外部8MHz晶振
   RCC->CR |= ((uint32_t)RCC_CR_HSEON);
  
   /* Wait till HSE is ready and if Time out is reached exit */
   do
   {
-    HSEStatus = RCC->CR & RCC_CR_HSERDY;
+    HSEStatus = RCC->CR & RCC_CR_HSERDY;  //等晶振起振，有时间限制
     StartUpCounter++;  
   } while((HSEStatus == 0) && (StartUpCounter != HSE_STARTUP_TIMEOUT));
 
@@ -1010,21 +1011,21 @@ static void SetSysClockTo72(void)
 
   if (HSEStatus == (uint32_t)0x01)
   {
+    //时钟树上是从上到下流，配置寄存器时必须从下到上设好参数，最后拨 SW 总开关。
     /* Enable Prefetch Buffer */
     FLASH->ACR |= FLASH_ACR_PRFTBE;
-
+    //必须先设！ 72MHz 下 Flash 读需要 2 wait state，顺序错了会读错指令
     /* Flash 2 wait state */
     FLASH->ACR &= (uint32_t)((uint32_t)~FLASH_ACR_LATENCY);
     FLASH->ACR |= (uint32_t)FLASH_ACR_LATENCY_2;    
-
- 
     /* HCLK = SYSCLK */
-    RCC->CFGR |= (uint32_t)RCC_CFGR_HPRE_DIV1;
-      
+    //AHB 预分频 = 1 → HCLK = 72MHz
+    RCC->CFGR |= (uint32_t)RCC_CFGR_HPRE_DIV1; 
     /* PCLK2 = HCLK */
+    //APB2 预分频 = 1 → PCLK2 = 72MHz
     RCC->CFGR |= (uint32_t)RCC_CFGR_PPRE2_DIV1;
-    
     /* PCLK1 = HCLK */
+    //APB1 预分频 = 2 → PCLK1 = 36MHz（APB1 上限 36MHz）
     RCC->CFGR |= (uint32_t)RCC_CFGR_PPRE1_DIV2;
 
 #ifdef STM32F10X_CL

@@ -22,14 +22,11 @@ void AppTaskCreate(void *pvParameters)
 
     /* 队列长度为 1：来不及处理时保留最新帧，避免积压过期油门。
      * sizeof 是一条消息的字节数，队列复制结构体，不只复制地址。 */
-    g_adc_queue = xQueueCreate((UBaseType_t) 1,
-                              (UBaseType_t) sizeof(AdcFrame));
+    g_adc_queue = xQueueCreate((UBaseType_t) 1,(UBaseType_t) sizeof(AdcFrame));
     configASSERT(g_adc_queue != NULL);
-    g_key_queue = xQueueCreate((UBaseType_t) 1,
-                              (UBaseType_t) sizeof(KeyState));
+    g_key_queue = xQueueCreate((UBaseType_t) 1,(UBaseType_t) sizeof(KeyState));
     configASSERT(g_key_queue != NULL);
-    g_ui_queue = xQueueCreate((UBaseType_t) 1,
-                             (UBaseType_t) sizeof(UiSnapshot));
+    g_ui_queue = xQueueCreate((UBaseType_t) 1,(UBaseType_t) sizeof(UiSnapshot));
     configASSERT(g_ui_queue != NULL);
 
     xReturn = xTaskCreate((TaskFunction_t) AppRadioTask, /* 无线任务入口 */

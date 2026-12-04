@@ -43,7 +43,34 @@ int main(void)
 static void BSP_Init(void)
 {
     uint8_t attempt;
+    /* 时钟初始化。注意 SystemInit() 其实在启动文件 Reset_Handler 里已经调用过一次，
+     * 这里再调一次是保险（它幂等，重复调用结果一致），调试时也方便下断点。 */
+    /* SystemInit() = 配硬件，处理流程如下：
+     *   ① 上电复位：CFGR.SW 复位值为 00，SYSCLK 默认就是 HSI 8MHz 内部RC。
+     *      先用 HSI 是因为它不需要外部器件、必然可用，是"保底时钟"。
+     *   ② SystemInit() 内部依次：
+     *      ├─ RCC->CR |= HSION      保险，确保 HSI 开着（此刻系统正跑在 HSI 上）
+     *      ├─ RCC->CR |= HSEON      打开外部 8MHz 晶振，等 HSERDY 置位
+     *      │     晶振起振约 1~2ms；这段等待期间 CPU 仍由 HSI 提供时钟，
+     *      │     所以晶振没起振芯片也不会死机，只是停在 8MHz。
+     *      ├─ FLASH->ACR            开预取 + 设 2 个等待周期(72MHz 必需，且必须在切频前设)
+     *      ├─ CFGR 的 HPRE/PPRE1/PPRE2  设分频：HCLK=72M，PCLK1=36M，PCLK2=72M
+     *      │     这三步只是写"分频比参数"，此时 SYSCLK 还是 HSI，改了也不生效。
+     *      ├─ CFGR 的 PLLSRC=HSE + PLLMUL=×9   配 PLL 输入源和倍频
+     *      ├─ RCC->CR |= PLLON      启动 PLL，等 PLLRDY
+     *      ├─ CFGR.SW = PLL         ★总开关★：这一刻 SYSCLK 才从 HSI 切到 PLL
+     *      └─ 等 CFGR.SWS == 0x08   确认切换真正完成
+     *   ③ 此后 SYSCLK = 72MHz，源头是外部晶振 HSE。HSI 仍开着但不再被使用。
+     *   结果：SPI1 在 PCLK2=72MHz 上分频 8 → 9MHz（nRF24L01 上限 10MHz，合适）。 */
     SystemInit();
+    /* SystemCoreClockUpdate() 与上面相反：它【不改任何硬件】，只是去读 RCC 寄存器
+     * 反推当前真实主频，写进全局变量 SystemCoreClock。该变量初值是编译期按宏写死的
+     * 72MHz，如果晶振没起振（实际跑在 HSI 8MHz）或改了 PLL 倍频却没同步改宏，
+     * 变量就会与事实不符，进而让下面这些依赖它的计算全错：
+     *   - NRF24L01_TxPacket() 的 15ms 超时：limit = SystemCoreClock/1000*15
+     *   - FreeRTOS 的 SysTick 重装值：SystemCoreClock/configTICK_RATE_HZ
+     *   - 串口波特率计算
+     * 所以启动时同步一次，让变量反映"硬件真实状态"而不是"编译期假设"。 */
     SystemCoreClockUpdate();
     NVIC_config(); /* 统一 Group_4；DMA 中断先禁用。 */
     SysTick_init();

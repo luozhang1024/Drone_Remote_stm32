@@ -23,11 +23,6 @@ void timing_trigger_init(void)
 	TIM_Cmd(TIM4,DISABLE); /* 先不触发 ADC，等队列和调度器准备好。 */
 }
 
-
-
-
-
-
 /* 只能在接收任务和队列就绪后调用，避免中断访问空队列。 */
 void timing_trigger_start(void)
 {

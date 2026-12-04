@@ -188,11 +188,30 @@ void DMA1_Channel1_IRQHandler(void)
     if (DMA_GetITStatus(DMA1_IT_TC1) != RESET) {
         DMA_ClearITPendingBit(DMA1_IT_TC1);
         for (i = 0U; i < 4U; ++i) frame.adc[i] = ADC_value[i];
-        frame.tick = xTaskGetTickCountFromISR();
+        //为啥要记时间？app_task.c里面用这个判断数据是否过期
+        frame.tick = xTaskGetTickCountFromISR(); //相当于给这份ADC数据贴一个时间标签，FromISR表示供中断使用的版本
         frame.sequence = ++g_adc_sample_count;
         /* 长度为 1 的队列保留最新帧；这里复制内容，不传数组地址。 */
-        xQueueOverwriteFromISR(g_adc_queue, &frame, &higher);
+        xQueueOverwriteFromISR(g_adc_queue, &frame, &higher); //把frame的内容复制到队列中去，谁来取？xQueueReceive(g_adc_queue, &frame, pdMS_TO_TICKS(100));
+        /*为啥higher会从pdFALSE变成pdTRUE
+        情况1：有一个任务正在阻塞等待这个队列的数据。
+        情况2：这次写入把它唤醒了，而且它的任务优先级高于中断发生前正在运行的任务。
+        */
         /* 如果唤醒了更高优先级任务，退出中断后立即切换过去处理。 */
-        portYIELD_FROM_ISR(higher);
+        portYIELD_FROM_ISR(higher); //根据higher是否为pdTRUE来判断是否请求任务切换
     }
 }
+
+/*
+① 无线任务调用 xQueueReceive()  队列为空，无线任务阻塞等待数据。
+② CPU 去运行慢任务，优先级为 1。
+③ DMA 完成，CPU 暂停慢任务，进入 DMA 中断。
+④ 中断调用 xQueueOverwriteFromISR()：
+   放入新数据。
+   无线任务等到了数据，从阻塞变为就绪。
+   FreeRTOS 比较任务优先级：
+       无线任务 4 > 被中断的慢任务 1
+   所以通过指针把 higher 改成 pdTRUE。
+⑤ portYIELD_FROM_ISR(higher) 请求切换任务。
+   退出中断后，无线任务可以优先运行。
+*/
