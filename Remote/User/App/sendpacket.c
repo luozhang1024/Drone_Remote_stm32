@@ -145,58 +145,38 @@ void NrfInvalidateRx(void)
     rxPacketStatus = 0;
 }
 
-void DisplayPlaneInfo(void)
+static void DisplayPlaneInfo(const UiSnapshot *snapshot)
 {
-	static u8 clear = 0;
-
-	if(clear != ((rxPacket[1]<<4)|rxPacket[2])){
-		OLED_Clear();
-		clear = (rxPacket[1]<<4)|rxPacket[2];
-	}
-
-	if(rxPacket[1] == 0){
-		OledDisplayChinese(3,3,lock,2);//锁定
-	}
-	else if(rxPacket[1] == 1){
-		OledDisplayChinese(3,3,unlock,2);//解锁
-	}
-
-	if(rxPacket[2] == 1){
-		OledDisplayChinese(6,2,powerLow,3);//电量低
-	}
+    if (snapshot->unlocked == 0U) {
+        OledDisplayChinese(3,3,lock,2);
+    } else if (snapshot->unlocked == 1U) {
+        OledDisplayChinese(3,3,unlock,2);
+    }
+    if (snapshot->low_battery == 1U) {
+        OledDisplayChinese(6,2,powerLow,3);
+    }
 }
 
-//屏幕显示
-void OledDisplayPairStatus(void)
+/* 清屏策略由 UiTask 决定；这里只根据一份完整快照绘制。 */
+void OledDisplayPairStatus(const UiSnapshot *snapshot)
 {
-	static u8 clearDetect = 0;
-    if ((uint32_t)(GetTick() - lastValidAckTick) >= 200U) {
-        NrfInvalidateRx();
+    if (snapshot->sampling_fault) {
+        OledDisplayString(0,0,(u8 *)"ADC TIMEOUT");
+    } else if (snapshot->pair_step == STEP1) {
+        OledDisplayChinese(0,2,pairing,3);
+        OledDisplayChinese(3,0,pairTips2,9);
+    } else if (snapshot->online && snapshot->pair_step == NOT) {
+        OledDisplayChinese(0,2,pairNot,3);
+        OledDisplayChinese(3,0,pairTips1,9);
+    } else if (snapshot->online && snapshot->pair_step == DONE) {
+        OledDisplayChinese(0,2,pairDone,4);
+        DisplayPlaneInfo(snapshot);
+    } else if (snapshot->pair_step != DONE) {
+        OledDisplayChinese(0,1,NoPlaneDetected,6);
+        OledDisplayChinese(3,0,planeIfOn,16);
+    } else {
+        OledDisplayChinese(0,2,signalLost,4);
     }
-	if(clearDetect != ((rxPacketStatus<<4)|pair.step)){
-		OLED_Clear();
-		clearDetect = (rxPacketStatus<<4)|pair.step;
-	}
-
-	if(rxPacketStatus == 1 && pair.step == NOT){
-		OledDisplayChinese(0,2,pairNot,3);//未对频
-		OledDisplayChinese(3,0,pairTips1,9);//左遥感上推进行对频
-	}
-	else if(pair.step == STEP1){
-		OledDisplayChinese(0,2,pairing,3);//对频中
-		OledDisplayChinese(3,0,pairTips2,9);//左摇杆下拉完成对频
-	}
-	else if(rxPacketStatus == 1 && pair.step == DONE){
-		OledDisplayChinese(0,2,pairDone,4);//对频完成
-		DisplayPlaneInfo();
-	}
-	else if(rxPacketStatus == 0 && pair.step != DONE){
-		OledDisplayChinese(0,1,NoPlaneDetected,6);//未检测到飞机
-		OledDisplayChinese(3,0,planeIfOn,16);
-	}
-	else if(rxPacketStatus == 0 && pair.step == DONE){
-		OledDisplayChinese(0,2,signalLost,4);//信号丢失
-	}
 }
 
 

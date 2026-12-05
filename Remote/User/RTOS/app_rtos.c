@@ -7,6 +7,8 @@ QueueHandle_t g_key_queue = NULL;
 QueueHandle_t g_ui_queue = NULL;
 TaskHandle_t g_radio_task = NULL;
 TaskHandle_t g_slow_task = NULL;
+TaskHandle_t g_key_task = NULL;
+TaskHandle_t g_ui_task = NULL;
 
 /* 对应野火教程的 AppTaskCreate：它本身也是一个任务，只在开机运行一次。
  * 必须使用 void * 参数，和 FreeRTOS 的任务入口类型一致，不用强转掩盖签名差异。 */
@@ -35,6 +37,22 @@ void AppTaskCreate(void *pvParameters)
                          (void *)         NULL,       /* 不传额外参数 */
                          (UBaseType_t)    4,          /* 优先级：高于启动任务 */
                          (TaskHandle_t *) &g_radio_task); /* 保存任务句柄 */
+    configASSERT(xReturn == pdPASS);
+
+    /* 优先级低于 RadioTask；栈深度沿用指南起点，仍需上板测水位。 */
+    xReturn = xTaskCreate(AppKeyTask,    /* 独立按键扫描任务 */
+                         "key",         /* 调试器中的任务名 */
+                         192,           /* 192 word = 768 字节 */
+                         NULL,          /* 不传额外参数 */
+                         3,             /* 低于无线，高于 UI */
+                         &g_key_task);  /* 保存句柄，便于观察栈水位和状态 */
+    configASSERT(xReturn == pdPASS);
+    xReturn = xTaskCreate(AppUiTask,     /* OLED / LED 显示任务 */
+                         "ui",
+                         384,           /* 384 word = 1536 字节 */
+                         NULL,
+                         2,             /* 允许无线和按键抢占整屏绘制 */
+                         &g_ui_task);
     configASSERT(xReturn == pdPASS);
 
     /* 保留慢计数任务，观察无线掉线后系统是否还能继续调度。 */

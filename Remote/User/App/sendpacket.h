@@ -2,6 +2,7 @@
 #define _sendpacket_h_
 
 #include "stm32f10x.h"
+#include "app_rtos.h"
 
 typedef struct
 {
@@ -27,7 +28,8 @@ extern volatile uint32_t g_radio_tx_fail;
 extern volatile uint32_t g_radio_tx_timeout;
 extern volatile uint8_t g_radio_last_result;
 extern volatile uint32_t lastValidAckTick;
-void OledDisplayPairStatus(void);
+/* 只由 UiTask 调用；显示函数只读取快照，不访问无线状态。 */
+void OledDisplayPairStatus(const UiSnapshot *snapshot);
 
 #endif
 

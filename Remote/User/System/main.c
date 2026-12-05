@@ -10,6 +10,7 @@
 #include "pair_freq.h"
 #include "timing_trigger.h"
 #include "app_rtos.h"
+#include "oled.h"
 
 /* main 只创建启动任务，业务任务由它统一创建。 */
 static TaskHandle_t AppTaskCreate_Handle = NULL;
@@ -88,6 +89,7 @@ static void BSP_Init(void)
     if (attempt == 3U) printf("NRF24L01 unavailable; continuing with bounded TX errors\r\n");
     NRF24L01_TX_Mode();
     KeyInit();
+    OLED_Init(); /* 含启动延时，在调度前完成；运行后的显示只归 UiTask。 */
     ADC_Config();            /* ADC/DMA 已准备好，但还没有定时触发。 */
     timing_trigger_init();   /* 这里只配置 TIM4，真正启动放在 RadioTask。 */
     /* 此处不能启动采样：队列要等 AppTaskCreate 运行时才创建。 */

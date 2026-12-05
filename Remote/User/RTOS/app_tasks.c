@@ -7,6 +7,8 @@
 #include "nrf24l01.h"
 #include "key.h"
 #include "led.h"
+#include "oled.h"
+#include "systick.h"
 
 volatile uint32_t g_slow_count;
 volatile uint32_t g_adc_sample_count;
@@ -25,6 +27,7 @@ static void PublishUiSnapshot(uint8_t sampling_fault)
     /* 本函数和无线收发在同一任务内执行，不会读到一半被另一任务改写。 */
     snapshot.online = NrfGetAckState(&snapshot.unlocked, &snapshot.low_battery);
     snapshot.sampling_fault = sampling_fault;
+    snapshot.tx_success = (g_radio_last_result == TX_OK);
     snapshot.tx_ok = g_radio_tx_ok;
     snapshot.tx_fail = g_radio_tx_fail;
     xQueueOverwrite(g_ui_queue, &snapshot);
@@ -53,7 +56,6 @@ void AppRadioTask(void *argument)
             ++g_adc_timeout_count;
             NrfInvalidateRx();
             PublishUiSnapshot(1U);
-            LedColorSet(YELLOW);
             /* 采样停了就不再发送旧油门，等待下一帧新采样。 */
             continue;
         }
@@ -69,14 +71,10 @@ void AppRadioTask(void *argument)
             ++g_adc_stale_count;
             NrfInvalidateRx();
             PublishUiSnapshot(1U);
-            LedColorSet(YELLOW);
             continue;
         }
 
-        /* 第 4 关先在这里采按键；第 5 关再把这行移到独立 KeyTask。
-         * 按键队列已经创建，本关尚无独立生产者，下面通常会立即返回空。
-         * 后续 KeyTask 发布消息后，无线任务就能用新键值覆盖临时扫描结果。 */
-        key_info();
+        /* KeyTask 独占 GPIO 扫描；没有新消息时保留上次稳定键值。 */
         if (xQueueReceive(g_key_queue, &keys, 0) == pdPASS) {
             key.l = keys.left;
             key.r = keys.right;
@@ -88,13 +86,11 @@ void AppRadioTask(void *argument)
         g_radio_last_result = result;
         if (result == TX_OK) {
             ++g_radio_tx_ok;
-            LedColorSet(GREEN);
         } else {
             ++g_radio_tx_fail;
             if (result == NRF24L01_TIMEOUT) ++g_radio_tx_timeout;
-            LedBlink(YELLOW);
         }
-        /* 本关只发布快照，OLED 显示交给第 5 关的 UiTask。 */
+        /* OLED 与 LED 由 UiTask 消费同一份快照后更新。 */
         PublishUiSnapshot(0U);
         if (g_radio_test_delay_ms != 0U) {
             vTaskDelay(pdMS_TO_TICKS(g_radio_test_delay_ms));
@@ -107,6 +103,126 @@ void AppSlowTask(void *argument)
     (void)argument;
     for (;;) {
         ++g_slow_count; /* 约每秒增加 10，断开飞机后也应持续增长。 */
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
+volatile uint32_t g_key_scan_count;
+volatile uint32_t g_ui_draw_count;
+volatile uint32_t g_ui_max_draw_cycles;
+volatile uint32_t g_slow_test_command;
+volatile eTaskState g_slow_test_state = eInvalid;
+volatile UBaseType_t g_slow_test_priority;
+
+typedef struct {
+    uint8_t candidate;
+    uint8_t count;
+    uint8_t stable;
+} KeyDebounce;
+
+/* 每键独立计数：连续三次相同采样才接受，双键互不覆盖。 */
+static uint8_t DebounceKey(KeyDebounce *state, uint8_t pressed)
+{
+    if (pressed != state->candidate) {
+        state->candidate = pressed;
+        state->count = 1U;
+    } else if (state->count < 3U) {
+        ++state->count;
+    }
+    if (state->count >= 3U) state->stable = state->candidate;
+    return state->stable;
+}
+
+static void PollSlowTaskExperiment(void)
+{
+    uint32_t command = g_slow_test_command;
+    if (command == SLOW_TEST_NONE) return;
+    g_slow_test_command = SLOW_TEST_NONE;
+    /* NULL 在多个内核 API 中表示当前任务，删除后必须先判断。 */
+    if (g_slow_task == NULL) return;
+    switch (command) {
+    case SLOW_TEST_SUSPEND: vTaskSuspend(g_slow_task); break;
+    case SLOW_TEST_RESUME: vTaskResume(g_slow_task); break;
+    case SLOW_TEST_PRIORITY_HIGH: vTaskPrioritySet(g_slow_task, 3); break;
+    case SLOW_TEST_PRIORITY_NORMAL: vTaskPrioritySet(g_slow_task, 1); break;
+    case SLOW_TEST_DELETE:
+        vTaskDelete(g_slow_task);
+        g_slow_task = NULL;
+        g_slow_test_state = eDeleted;
+        g_slow_test_priority = 0U;
+        return;
+    default: break; /* QUERY 只读取下面的状态。 */
+    }
+    g_slow_test_state = eTaskGetState(g_slow_task);
+    g_slow_test_priority = uxTaskPriorityGet(g_slow_task);
+}
+
+void AppKeyTask(void *argument)
+{
+    KeyDebounce left = {0}, right = {0};
+    KeyState current, previous = {0};
+    uint8_t first = 1U;
+    TickType_t last_wake = xTaskGetTickCount();
+    (void)argument;
+    for (;;) {
+        current.left = DebounceKey(&left, key_left == 0U) ? 0xE1U : 0U;
+        current.right = DebounceKey(&right, key_right == 0U) ? 0xC8U : 0U;
+        ++g_key_scan_count;
+        if (first || current.left != previous.left || current.right != previous.right) {
+            xQueueOverwrite(g_key_queue, &current);
+            previous = current;
+            first = 0U;
+        }
+        PollSlowTaskExperiment();
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10));
+    }
+}
+
+/* 累计收发计数和 LED 状态变化不应触发整屏重画；逐字段比较避开结构体填充。 */
+static BaseType_t UiDisplayChanged(const UiSnapshot *a, const UiSnapshot *b)
+{
+    return a->pair_step != b->pair_step || a->online != b->online ||
+           a->unlocked != b->unlocked || a->low_battery != b->low_battery ||
+           a->sampling_fault != b->sampling_fault;
+}
+
+void AppUiTask(void *argument)
+{
+    UiSnapshot current = {0}, displayed = {0};
+    uint8_t first = 1U;
+    TickType_t last_snapshot = xTaskGetTickCount();
+    TickType_t now;
+    uint32_t started, elapsed;
+    (void)argument;
+    current.sampling_fault = 1U;
+    for (;;) {
+        now = xTaskGetTickCount();
+        if (xQueueReceive(g_ui_queue, &current, 0) == pdPASS) {
+            last_snapshot = now;
+        } else if ((TickType_t)(now - last_snapshot) >= pdMS_TO_TICKS(200)) {
+            /* 无线任务若停止发布，也不能让屏幕一直显示旧的正常状态。 */
+            current.sampling_fault = 1U;
+            current.online = 0U;
+        }
+        if (first || UiDisplayChanged(&current, &displayed)) {
+            started = GetCycleCount();
+            OLED_Clear();
+            OledDisplayPairStatus(&current);
+            elapsed = GetCycleCount() - started;
+            if (elapsed > g_ui_max_draw_cycles) g_ui_max_draw_cycles = elapsed;
+            ++g_ui_draw_count;
+            displayed = current;
+            first = 0U;
+        }
+        if (current.sampling_fault) {
+            LedColorSet(YELLOW);
+        } else if (current.online && current.tx_success) {
+            LedColorSet(GREEN);
+        } else {
+            /* 以 tick 控制约 500 ms 的亮/灭，不再依赖无线调用次数。 */
+            LedColorSet(((now / pdMS_TO_TICKS(500)) & 1U) ? YELLOW : 0U);
+        }
+        /* 从本次绘制结束后等待，慢刷新也不会追赶节拍、连续重画。 */
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }

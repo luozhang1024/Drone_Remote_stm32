@@ -15,6 +15,11 @@ void SysTick_init(void)
     }
 }
 
+uint32_t GetCycleCount(void)
+{
+    return APP_DWT_CYCLES;
+}
+
 uint32_t GetTick(void)
 {
     return g_system_tick_ms;

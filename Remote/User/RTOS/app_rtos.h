@@ -17,13 +17,14 @@ typedef struct {
     uint8_t right;
 } KeyState;
 
-/* UI 以后只看这份副本，不直接读取正在变化的无线内部数据。 */
+/* UiTask 只看这份副本，不直接读取正在变化的无线内部数据。 */
 typedef struct {
     uint8_t pair_step;
     uint8_t online;
     uint8_t unlocked;
     uint8_t low_battery;
     uint8_t sampling_fault;
+    uint8_t tx_success;
     uint32_t tx_ok;
     uint32_t tx_fail;
 } UiSnapshot;
@@ -33,6 +34,26 @@ extern QueueHandle_t g_key_queue;
 extern QueueHandle_t g_ui_queue;
 extern TaskHandle_t g_radio_task;
 extern TaskHandle_t g_slow_task;
+extern TaskHandle_t g_key_task;
+extern TaskHandle_t g_ui_task;
+
+/* 仅供调试器实验，KeyTask 执行命令后自动清零，不映射到飞行按键。 */
+typedef enum {
+    SLOW_TEST_NONE = 0,
+    SLOW_TEST_SUSPEND,
+    SLOW_TEST_RESUME,
+    SLOW_TEST_PRIORITY_HIGH,
+    SLOW_TEST_PRIORITY_NORMAL,
+    SLOW_TEST_QUERY,
+    SLOW_TEST_DELETE
+} SlowTestCommand;
+extern volatile uint32_t g_slow_test_command;
+extern volatile eTaskState g_slow_test_state;
+extern volatile UBaseType_t g_slow_test_priority;
+extern volatile uint32_t g_key_scan_count;
+extern volatile uint32_t g_ui_draw_count;
+/* DWT 周期差包含任务/中断抢占时间；不清零共享 CYCCNT。 */
+extern volatile uint32_t g_ui_max_draw_cycles;
 extern volatile uint32_t g_slow_count;
 extern volatile uint32_t g_adc_sample_count;
 extern volatile uint32_t g_adc_received_count;
