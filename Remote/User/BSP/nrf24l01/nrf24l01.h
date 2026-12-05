@@ -54,6 +54,7 @@
 /**********************************************************************************************************/
 #define NRF24L01_ERR 0xFF
 #define NRF24L01_TIMEOUT 0xFE
+#define NRF24L01_PENDING 0xFD
 #define NRF24L01_TX_TIMEOUT_MS 15U
 //NRF24L01控制操作
 #define NRF24L01_CE       GPIO_Pin_10
@@ -80,12 +81,16 @@
 #define RX_PLOAD_WIDTH  11                              //32字节的用户数据宽度
 void NRF24L01_Init(void);                                //NRF24l01初始化
 void NRF24L01_RX_Mode(void);                                      //配置为接收模式
-void NRF24L01_TX_Mode(void);                                      //配置为发送模式
+uint8_t NRF24L01_TX_Mode(void);                                      //配置为发送模式
 uint8_t NRF24L01_Write_Buf(uint8_t regaddr, const uint8_t *pBuf, uint8_t datalen); //写数据区
 uint8_t NRF24L01_Read_Buf(uint8_t regaddr, uint8_t *pBuf, uint8_t datalen);  //读数据区		  
 uint8_t NRF24L01_Read_Reg(uint8_t regaddr);		                 //读寄存器
 uint8_t NRF24L01_Write_Reg(uint8_t regaddr, uint8_t data);              //写寄存器
 uint8_t NRF24L01_Check(void);                                 //检查NRF24L01是否在位
-uint8_t NRF24L01_TxPacket(uint8_t *txbuf);                         //发送一个包的数据
+/* RadioTask: Prepare -> clear stale wakeups -> Start -> wait IRQ -> Finish. */
+uint8_t NRF24L01_PrepareTx(const uint8_t *packet);
+void NRF24L01_StartTx(void);
+uint8_t NRF24L01_FinishTx(void);
+uint8_t NRF24L01_AbortTx(void);
 uint8_t NRF24L01_RxPacket(uint8_t *rxbuf);                         //接收一个包的数据
 #endif

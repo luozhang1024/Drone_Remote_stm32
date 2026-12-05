@@ -713,6 +713,26 @@
               <FilePath>..\User\RTOS\app_tasks.c</FilePath>
             </File>
             <File>
+              <FileName>app_radio.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\RTOS\app_radio.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_services.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\RTOS\app_services.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_experiments.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\RTOS\app_experiments.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_runtime.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\RTOS\app_runtime.c</FilePath>
+            </File>
+            <File>
               <FileName>app_hooks.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\User\RTOS\app_hooks.c</FilePath>

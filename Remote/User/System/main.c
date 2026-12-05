@@ -68,7 +68,7 @@ static void BSP_Init(void)
      * 反推当前真实主频，写进全局变量 SystemCoreClock。该变量初值是编译期按宏写死的
      * 72MHz，如果晶振没起振（实际跑在 HSI 8MHz）或改了 PLL 倍频却没同步改宏，
      * 变量就会与事实不符，进而让下面这些依赖它的计算全错：
-     *   - NRF24L01_TxPacket() 的 15ms 超时：limit = SystemCoreClock/1000*15
+     *   - DWT 微秒延时及 OLED 绘制周期数的换算
      *   - FreeRTOS 的 SysTick 重装值：SystemCoreClock/configTICK_RATE_HZ
      *   - 串口波特率计算
      * 所以启动时同步一次，让变量反映"硬件真实状态"而不是"编译期假设"。 */
@@ -87,7 +87,7 @@ static void BSP_Init(void)
         Delay_ms(10);
     }
     if (attempt == 3U) printf("NRF24L01 unavailable; continuing with bounded TX errors\r\n");
-    NRF24L01_TX_Mode();
+    if (NRF24L01_TX_Mode() == NRF24L01_ERR) printf("NRF24L01 configuration failed; tasks will retry\r\n");
     KeyInit();
     OLED_Init(); /* 含启动延时，在调度前完成；运行后的显示只归 UiTask。 */
     ADC_Config();            /* ADC/DMA 已准备好，但还没有定时触发。 */

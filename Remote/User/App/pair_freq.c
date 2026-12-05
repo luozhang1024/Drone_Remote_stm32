@@ -44,8 +44,8 @@ void WaitPairing(void)
 				NRF24L01_Write_Buf(SPI_WRITE_REG+RX_ADDR_P0,pair.addr,RX_ADR_WIDTH);
 				NRF24L01_Write_Reg(SPI_WRITE_REG+RF_CH,pair.freq_channel);
 				/*Set_NRF24L01_CE() 之后芯片不是"立刻发射"，而是看 CONFIG 的 PRIM_RX 位。如果之前是接收模式，CE 拉高是从 RX 监听状态恢复，并不会发东西。
-				真正发射是 NRF24L01_TxPacket() 里做的（内部会切 TX 模式、写 payload、CE 脉冲）*/
-				Set_NRF24L01_CE();
+				真正发射是 RadioTask 的 PrepareTx / StartTx 里做的（先装入新载荷，再给 CE 脉冲）*/
+				Clr_NRF24L01_CE(); /* 保持待机，下一次 StartTx 才发新包。 */
 				pair.step=DONE;
 			}
 			break;

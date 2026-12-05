@@ -21,6 +21,7 @@ from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
 REGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)
 SCRATCH = 0x20010000
 STOP = 0x0801FFF0
+EXECUTE = object()
 
 
 class TaskComplete(Exception):
@@ -32,6 +33,8 @@ class Firmware:
         self.uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         self.uc.mem_map(0x08000000, 0x20000)
         self.uc.mem_map(0x20000000, 0x20000)
+        self.uc.mem_map(0x40000000, 0x30000)
+        self.uc.mem_map(0xE000E000, 0x2000)
         with (ROOT / "Project/Objects/remote.axf").open("rb") as stream:
             elf = ELFFile(stream)
             self.symbols = {s.name: s["st_value"]
@@ -49,6 +52,8 @@ class Firmware:
             uc.emu_stop()
         elif address in self.hooks:
             result = self.hooks[address](*[uc.reg_read(r) for r in REGS])
+            if result is EXECUTE:
+                return
             uc.reg_write(UC_ARM_REG_R0, 0 if result is None else result)
             uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
 
@@ -59,11 +64,15 @@ class Firmware:
         self.returned = False
         self.uc.reg_write(UC_ARM_REG_SP, 0x2001F000)
         self.uc.reg_write(UC_ARM_REG_LR, STOP | 1)
+        if len(args) > 4:
+            self.uc.mem_write(0x2001F000, struct.pack("<" + "I" * (len(args) - 4), *args[4:]))
         for reg, value in zip(REGS, args):
             self.uc.reg_write(reg, value)
         try:
-            self.uc.emu_start(self.symbols[name] | 1, STOP + 2, count=100000)
+            self.uc.emu_start(self.symbols[name] | 1, STOP + 2, count=1000000)
         except TaskComplete:
+            # Unicorn 1.x retains callback exceptions across emu_start calls.
+            self.uc._hook_exception = None
             if not task:
                 raise
             self.returned = True
@@ -116,14 +125,14 @@ class Stage5Tests(unittest.TestCase):
             changed[offset] = 1
             fw.uc.mem_write(SCRATCH + 16, bytes(changed))
             result = fw.call("UiDisplayChanged", SCRATCH, SCRATCH + 16)
-            self.assertEqual(bool(result), offset < 5, f"byte {offset}")
+            self.assertEqual(bool(result), offset in (0, 1, 2, 3, 4, 6, 7), f"byte {offset}")
 
     def test_ui_redraw_timeout_and_recovery(self):
         fw = self.fw
         # Counter-only changes do not redraw; low battery, timeout, recovery do.
-        states = [bytes([2, 1, 0, 0, 0, 1, 0, 0]) + struct.pack("<II", n, 0)
+        states = [bytes([2, 1, 0, 0, 0, 1, 0, 1]) + struct.pack("<II", n, 0)
                   for n in (1, 2)]
-        states += [bytes([2, 1, 0, 1, 0, 1, 0, 0]) + bytes(8), None, None, states[0]]
+        states += [bytes([2, 1, 0, 1, 0, 1, 0, 1]) + bytes(8), None, None, states[0]]
         iteration, draws, leds, periods, cycles = [0], [], [], [], [0]
         fw.stub("xTaskGetTickCount", lambda *_: iteration[0] * 100)
         def receive(queue, destination, *_):

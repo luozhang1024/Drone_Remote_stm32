@@ -182,9 +182,9 @@ void AppAssertFailed(const char *file, int line);
 //支持动态内存申请
 #define configSUPPORT_DYNAMIC_ALLOCATION        1    
 //支持静态内存
-#define configSUPPORT_STATIC_ALLOCATION					0					
+#define configSUPPORT_STATIC_ALLOCATION 1
 //系统所有总的堆大小
-#define configTOTAL_HEAP_SIZE					((size_t)(12*1024))    
+#define configTOTAL_HEAP_SIZE ((size_t)(11*1024))
 
 
 /***************************************************************
@@ -228,9 +228,9 @@ void AppAssertFailed(const char *file, int line);
           FreeRTOS与运行时间和任务状态收集有关的配置选项   
 **********************************************************************/
 //启用运行时间统计功能
-#define configGENERATE_RUN_TIME_STATS	        0             
+#define configGENERATE_RUN_TIME_STATS 1
  //启用可视化跟踪调试
-#define configUSE_TRACE_FACILITY				      0    
+#define configUSE_TRACE_FACILITY 1
 /* 与宏configUSE_TRACE_FACILITY同时为1时会编译下面3个函数
  * prvWriteNameToBuffer()
  * vTaskList(),
@@ -252,13 +252,13 @@ void AppAssertFailed(const char *file, int line);
                 FreeRTOS与软件定时器有关的配置选项      
 **********************************************************************/
  //启用软件定时器
-#define configUSE_TIMERS				            0                              
+#define configUSE_TIMERS 1
 //软件定时器优先级
-#define configTIMER_TASK_PRIORITY		        (configMAX_PRIORITIES-1)        
+#define configTIMER_TASK_PRIORITY 2
 //软件定时器队列长度
 #define configTIMER_QUEUE_LENGTH		        10                               
 //软件定时器任务堆栈大小
-#define configTIMER_TASK_STACK_DEPTH	      (configMINIMAL_STACK_SIZE*2)    
+#define configTIMER_TASK_STACK_DEPTH 256
 
 /************************************************************
             FreeRTOS可选函数配置选项                                                     
@@ -304,12 +304,11 @@ void AppAssertFailed(const char *file, int line);
 #define vPortSVCHandler 	SVC_Handler
 
 
-/* 以下为使用Percepio Tracealyzer需要的东西，不需要时将 configUSE_TRACE_FACILITY 定义为 0 */
-#if ( configUSE_TRACE_FACILITY == 1 )
-#include "trcRecorder.h"
-#define INCLUDE_xTaskGetCurrentTaskHandle               1   // 启用一个可选函数（该函数被 Trace源码使用，默认该值为0 表示不用）
-#endif
-
+/* Use native FreeRTOS trace data; no external Tracealyzer dependency. */
+#define INCLUDE_xTaskGetIdleTaskHandle 1
+void AppRunTimeTimerInit(void);
+unsigned long AppRunTimeCounter(void);
+#define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS() AppRunTimeTimerInit()
+#define portGET_RUN_TIME_COUNTER_VALUE() AppRunTimeCounter()
 
 #endif /* FREERTOS_CONFIG_H */
-

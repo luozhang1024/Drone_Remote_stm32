@@ -27,6 +27,7 @@
 #include "task.h"
 #include "adc.h"
 #include "app_rtos.h"
+#include "app_radio.h"
 extern void xPortSysTickHandler(void);
 extern __IO uint32_t g_system_tick_ms;
 /** @addtogroup STM32F10x_StdPeriph_Template
@@ -215,3 +216,9 @@ void DMA1_Channel1_IRQHandler(void)
 ⑤ portYIELD_FROM_ISR(higher) 请求切换任务。
    退出中断后，无线任务可以优先运行。
 */
+
+/* ISR 仅清 EXTI 和发送唤醒；SPI 状态、ACK 与超时恢复均留给 RadioTask。 */
+void EXTI0_IRQHandler(void)
+{
+    AppRadioIrqHandler();
+}

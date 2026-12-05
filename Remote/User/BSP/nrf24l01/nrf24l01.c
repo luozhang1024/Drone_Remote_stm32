@@ -8,22 +8,8 @@
 #include <stddef.h>
 
 extern Pair pair;
-/*这两行宏把 Cortex-M3 的 DWT 控制寄存器和周期计数器"虚拟成两个可直接读写的变量"，
-让中断里能用 NRF_DWT_CYCLES - start 这种方式做纳秒级、不依赖中断的纯软件计时，
-从而安全地在 DMA 中断里实现 NRF24L01_TxPacket() 的超时检测。*/
-#define NRF_DWT_CTRL   (*((volatile uint32_t *)0xE0001000UL))
-#define NRF_DWT_CYCLES (*((volatile uint32_t *)0xE0001004UL))
-
-static void NRF24L01_Recover(void)
-{
-    Clr_NRF24L01_CE();
-    Set_NRF24L01_CSN();
-    NRF24L01_Write_Reg(SPI_WRITE_REG + STATUS, RX_OK | TX_OK | MAX_TX);
-    NRF24L01_Write_Buf(FLUSH_TX, NULL, 0);
-    NRF24L01_Write_Buf(FLUSH_RX, NULL, 0);
-    Set_NRF24L01_CSN();
-}
-
+/* 与系统时基共用 DWT，只使能，不清零。 */
+#define NRF_DWT_CTRL (*((volatile uint32_t *)0xE0001000UL))
 
 //初始化24L01的IO口
 void NRF24L01_Init(void)
@@ -57,7 +43,6 @@ uint8_t NRF24L01_Check(void)
 	uint8_t buf1[5];
 	uint8_t i,ret; 
 	ret=NRF24L01_Write_Buf(SPI_WRITE_REG+TX_ADDR,buf,5);            //写入5个字节的地址.
-	printf("这里都写不进去，更别说别的了\n");
 	if (ret == NRF24L01_ERR)         // SPI 写失败
         return 1;            // 认为 NRF24L01 不在位
 	ret=NRF24L01_Read_Buf(TX_ADDR,buf1,5);                          //读出写入的地址 
@@ -127,7 +112,6 @@ uint8_t NRF24L01_Read_Buf(uint8_t regcmd,uint8_t *pBuf,uint8_t datalen)
 	//如果数组为空，但是数据长度不为0，则返回错误
 	if ((pBuf == NULL) && (datalen != 0U)) 
 	{
-		printf("数组为空，但是数据长度不为0，这不就是有问题吗？\n");
 		return NRF24L01_ERR;
 	}
 	
@@ -182,116 +166,83 @@ uint8_t NRF24L01_Write_Buf(uint8_t regcmd, const uint8_t *pBuf, uint8_t datalen)
   	Set_NRF24L01_CSN();                                         //关闭SPI传输                                                               
   	return ok?status:NRF24L01_ERR;                                              //返回读到的状态值
 }				   
-//启动NRF24L01发送一次数据
-//sendBuff:待发送数据首地址
-//返回值:发送完成状况
-/* 发送一包数据，并顺带取走无人机回传的 ACK 载荷(如果有)。返回值为：
- *   TX_OK(0x20)        : 发射成功，且收到了硬件 ACK
- *   MAX_TX(0x10)       : 达到最大自动重发次数仍无 ACK，说明飞机没收到或没应答
- *   NRF24L01_TIMEOUT   : 等 IRQ 等超时，芯片可能卡死或连线异常
- *   NRF24L01_ERR(0xFF) : SPI 通信失败或参数非法
- *
- * 完整流程(ShockBurst 发射时序)：
- *   1. 清中断标志、清空收发 FIFO —— 保证这次的结果不被上一次的残留干扰
- *   2. 写 WR_TX_PLOAD，把 11 字节载荷装进 TX FIFO
- *   3. CE 拉高一个脉冲 -> 芯片自动加前导码/地址/CRC 并发射
- *   4. 等 IRQ 变低，表示有结果了(TX_DS 或 MAX_RT)
- *   5. CE 拉低，读 STATUS 判断成败；成功后读走 RX FIFO 里的 ACK 载荷
- *   6. 清 STATUS 标志，为下一次发射做准备
- */
-uint8_t NRF24L01_TxPacket(uint8_t *sendBuff)
+/* 所有 SPI 操作只在 RadioTask 执行。清理后还要确认 IRQ 已回高，
+ * 否则不能开始新事务，也不能把残留低电平当成本次发送完成。 */
+uint8_t NRF24L01_AbortTx(void)
 {
-    uint8_t state;
-    uint32_t start;
-    uint32_t polls = 0;                                                 // 轮询计数，作为 CYCCNT 不可用时的兜底超时条件
-	//SystemCoreClock / 1000 就是“1 毫秒对应多少个周期”，再乘以 15 就是“15ms 对应多少个周期”
-    uint32_t limit = (SystemCoreClock / 1000U) * NRF24L01_TX_TIMEOUT_MS; // 把 15ms 换算成内核周期数，作为超时阈值
-    /* 发射前先作废旧的接收标志：否则上一次的 ACK 状态会被当成本次的结果 */
-    NrfInvalidateRx();
-    /* 拉低 CE 进入 Standby-I，保证后面改 FIFO 时芯片不在收发 */
+    uint8_t failed = 0U;
     Clr_NRF24L01_CE();
-    if ((sendBuff == NULL) ||
-	//用"写 STATUS这个动作，清掉 RX_DR/TX_DS/MAX_RT 三个中断标志（写 1 清零），并通过返回值是否有错误来判断 SPI 通信是否健康。
-        (NRF24L01_Write_Reg(SPI_WRITE_REG + STATUS,RX_OK | TX_OK | MAX_TX) == NRF24L01_ERR) ||
-        (NRF24L01_Write_Buf(FLUSH_RX, NULL, 0) == NRF24L01_ERR) ||   //丢残留ACK载荷
-        (NRF24L01_Write_Buf(FLUSH_TX, NULL, 0) == NRF24L01_ERR) ||    //丢上次没发出去的旧数据
-        (NRF24L01_Write_Buf(WR_TX_PLOAD, sendBuff,TX_PLOAD_WIDTH) == NRF24L01_ERR)) 
-	{
-        NRF24L01_Recover();                                            
-        return NRF24L01_ERR;
-    }
-    /* 记下发射起始时刻(内核周期数)。CYCCNT 是 32 位且会自然回绕，
-     * 所以下面算差值时必须转成 uint32_t 做无符号减法，编译器会自动处理回绕 */
-    start = NRF_DWT_CYCLES;  //此时开始计时，CE拉高，芯片启动延时（约130us)
-    Set_NRF24L01_CE();
-
-    /* IRQ 仍为高说明还没有结果，继续等；一旦变低说明 TX_DS（TX_DS 本身就隐含了“收到了一包东西”。） 或 MAX_RT 已置位
-	这里为啥不采用外部中断，而是轮询，主要是本身就是DMA中断里，再引入复杂度提升，实际等待时间很短
-	*/
-    while (READ_NRF24L01_IRQ() != 0)  //也就是说读取PB0的电平为高电平
-	{
-        /* 两个退出条件缺一不可：
-         *   ① 周期计数差超过 15ms —— 正常情况下 1Mbps 发 11 字节远小于这个时间
-         *   ② 轮询 100 万次 —— 万一调试器把 DWT 关掉导致 CYCCNT 不再变化，
-         *      靠这个次数上限也能跳出，绝不至于死循环卡住整个 DMA 中断 
-		 * 72MHz 下，0xFFFFFFFF / 72e6 ≈ 59.7 秒就会绕回 0。如果直接比较大小会出错：但无符号减法天然能处理回绕：
-		 * 前提是：两次读取之间的时间差不能超过 59.7 秒，否则就分不清“绕了一圈还是两圈”。这里只需要判 15ms，完全安全。
-		 * CYCCNT(CYCLES值所对应的那个寄存器)在中断也能累加，是纯硬件计数，得到真实流逝时间*/
-        if (((uint32_t)(NRF_DWT_CYCLES - start) >= limit)||(++polls >= 1000000UL)) 
-		{
-            NRF24L01_Recover();
-            return NRF24L01_TIMEOUT;
-        }
-    }
-    /* IRQ 已触发，先拉低 CE 停止收发，再去读状态，避免下一次发射被提前触发 */
-    Clr_NRF24L01_CE();
-    state = NRF24L01_Read_Reg(STATUS);
-    /* 判断发射结果，三种情况都算失败：
-     *   state == NRF24L01_ERR : SPI 读失败
-     *   state & MAX_TX        : 重发 10 次仍收不到 ACK —— 飞机没收到/信道或地址不对
-     *   (state & TX_OK) == 0  : 既没报 MAX_RT 也没报 TX_DS(TX_OK 实际上是 TX_DS)，属于异常状态
-     * 注意 MAX_TX 与 TX_OK 是两个不同的位，所以必须先单独判 MAX_TX。 */
-    if ((state == NRF24L01_ERR) || ((state & MAX_TX) != 0U) ||((state & TX_OK) == 0U)) 
-	{
-        NRF24L01_Recover();
-        /* 区分返回值的用意：MAX_TX 是"发得出去但没有应答"，属于链路问题，可以计数观察；
-         * 而 NRF24L01_ERR 是 SPI 层面的硬故障，两者在统计和 LED 提示上应当分别处理 */
-        return (state != NRF24L01_ERR && (state & MAX_TX)) ?MAX_TX : NRF24L01_ERR;
-    }
-    /* STATUS 已确认 TX_DS 置位，说明飞机回了 ACK。
-     * 若飞机在 ACK 里带了回传数据(EN_ACK_PAY)，此时数据已在 RX FIFO 中，
-     * 必须在清中断标志之前读走，否则会被下一次的 FLUSH_RX 丢掉 */
-    NrfRxPacket();
-    /* 清掉本次产生的中断标志，让 IRQ 引脚恢复高电平供下一轮使用。
-     * 这里清标志失败也按错误处理：标志残留会导致下一包的判断逻辑全部错位 */
-    if (NRF24L01_Write_Reg(SPI_WRITE_REG + STATUS,RX_OK | TX_OK | MAX_TX) == NRF24L01_ERR) //发1将这些状态寄存器的标志位置为0
-	{
-        NrfInvalidateRx();                                              // 本次没读成功，接收状态也要作废
-        NRF24L01_Recover();
-        return NRF24L01_ERR;
-    }
-    /* 确保 SPI 总线回到空闲态(片选为高)，函数返回时总线不留占用 */
+    if (NRF24L01_Write_Reg(SPI_WRITE_REG + STATUS, RX_OK | TX_OK | MAX_TX) == NRF24L01_ERR) failed = 1U;
+    if (NRF24L01_Write_Buf(FLUSH_TX, NULL, 0) == NRF24L01_ERR) failed = 1U;
+    if (NRF24L01_Write_Buf(FLUSH_RX, NULL, 0) == NRF24L01_ERR) failed = 1U;
     Set_NRF24L01_CSN();
-    return TX_OK; /* Hardware ACK success; payload validity is independent. */
-    /* 返回 TX_OK 只代表"射频层拿到了硬件 ACK"，不代表数据内容被应用层接受；
-     * 帧头/帧尾/内容是否合法由 NrfRxPacket() 里的协议检查负责 */
+    if (READ_NRF24L01_IRQ() == 0U) failed = 1U;
+    return failed ? NRF24L01_ERR : 0U;
 }
 
-/* Configure PTX mode; always use W_REGISTER for register writes. */
-void NRF24L01_TX_Mode(void)
-{														 
-	Clr_NRF24L01_CE();		 	
-	NRF24L01_Write_Reg(SPI_WRITE_REG+SETUP_AW, 0x03); // 设置地址宽度为 5bytes
-	NRF24L01_Write_Buf(SPI_WRITE_REG+TX_ADDR,(uint8_t*)pair.addr,TX_ADR_WIDTH);    //写TX节点地址 
-	NRF24L01_Write_Buf(SPI_WRITE_REG+RX_ADDR_P0,(uint8_t*)pair.addr,RX_ADR_WIDTH); //设置RX节点地址,主要为了接收ACK	  
-	NRF24L01_Write_Reg(SPI_WRITE_REG+FEATURE, 0x06 );//使能动态负载长度及带负载的ACK应答
-	NRF24L01_Write_Reg(SPI_WRITE_REG+DYNPD, 0x01); //使能接收管道0动态负载长度
-	NRF24L01_Write_Reg(SPI_WRITE_REG+EN_AA,0x01);               //使能通道0的自动应答    
-	NRF24L01_Write_Reg(SPI_WRITE_REG+EN_RXADDR,0x01);           //使能通道0的接收地址  
-	NRF24L01_Write_Reg(SPI_WRITE_REG+RF_CH,pair.freq_channel);  //设置RF通道
-	//重发间隔 = 500us（公式：(ARD+1) × 250us） bit7:4(ARD) 也就是0001 bit3:0(ARC) 1010
-	NRF24L01_Write_Reg(SPI_WRITE_REG+SETUP_RETR,0x1a);  //设置自动重发间隔时间:500us;最大自动重发次数:10次
-	NRF24L01_Write_Reg(SPI_WRITE_REG+RF_SETUP,0x07);  //设置射频数据率为1MHZ，发射功率为7dBm
-	NRF24L01_Write_Reg(SPI_WRITE_REG+CONFIG,0x0e);  //配置基本工作模式的参数0000 1110;开启CRC，配置为发射模式,开启所有中断     
-	Set_NRF24L01_CE();                              //CE为高,10us后启动发送
-}		  
+uint8_t NRF24L01_PrepareTx(const uint8_t *packet)
+{
+    if (packet == NULL || NRF24L01_AbortTx() == NRF24L01_ERR) return NRF24L01_ERR;
+    if (NRF24L01_Write_Buf(WR_TX_PLOAD, packet, TX_PLOAD_WIDTH) == NRF24L01_ERR) {
+        NRF24L01_AbortTx();
+        return NRF24L01_ERR;
+    }
+    return 0U;
+}
+
+void NRF24L01_StartTx(void)
+{
+    Set_NRF24L01_CE();
+    Delay_us(15); /* CE 脉冲至少 10 us；毫秒级等待由任务阻塞完成。 */
+    Clr_NRF24L01_CE();
+}
+
+uint8_t NRF24L01_FinishTx(void)
+{
+    uint8_t state = NRF24L01_Read_Reg(STATUS);
+    if (state == NRF24L01_ERR) return NRF24L01_ERR;
+    if ((state & MAX_TX) != 0U) {
+        return NRF24L01_AbortTx() == NRF24L01_ERR ? NRF24L01_ERR : MAX_TX;
+    }
+    if ((state & TX_OK) == 0U) {
+        /* RX_DR 或干扰产生的唤醒不证明 TX 成功。清 RX 中断以允许新下降沿。 */
+        if ((state & RX_OK) != 0U) {
+            if (NRF24L01_Write_Buf(FLUSH_RX, NULL, 0) == NRF24L01_ERR ||
+                NRF24L01_Write_Reg(SPI_WRITE_REG + STATUS, RX_OK) == NRF24L01_ERR) return NRF24L01_ERR;
+        }
+        return NRF24L01_PENDING;
+    }
+    NrfRxPacket(); /* TX_DS 与合法 ACK 载荷仍是两个独立判定。 */
+    if (NRF24L01_Write_Reg(SPI_WRITE_REG + STATUS, RX_OK | TX_OK | MAX_TX) == NRF24L01_ERR ||
+        READ_NRF24L01_IRQ() == 0U) {
+        NrfInvalidateRx();
+        return NRF24L01_ERR;
+    }
+    return TX_OK;
+}
+
+/* 配置当前配对参数并读回，防止缺失模块/MISO 常低被当作初始化成功。 */
+uint8_t NRF24L01_TX_Mode(void)
+{
+    static const uint8_t settings[][2] = {
+        {SETUP_AW, 0x03}, {FEATURE, 0x06}, {DYNPD, 0x01},
+        {EN_AA, 0x01}, {EN_RXADDR, 0x01}, {SETUP_RETR, 0x1A},
+        {RF_SETUP, 0x07}, {CONFIG, 0x0E}
+    };
+    uint8_t i, address[TX_ADR_WIDTH];
+    Clr_NRF24L01_CE();
+    for (i = 0U; i < sizeof(settings) / sizeof(settings[0]); ++i) {
+        if (NRF24L01_Write_Reg(SPI_WRITE_REG + settings[i][0], settings[i][1]) == NRF24L01_ERR) return NRF24L01_ERR;
+    }
+    if (NRF24L01_Write_Buf(SPI_WRITE_REG + TX_ADDR, pair.addr, TX_ADR_WIDTH) == NRF24L01_ERR ||
+        NRF24L01_Write_Buf(SPI_WRITE_REG + RX_ADDR_P0, pair.addr, RX_ADR_WIDTH) == NRF24L01_ERR ||
+        NRF24L01_Write_Reg(SPI_WRITE_REG + RF_CH, pair.freq_channel) == NRF24L01_ERR) return NRF24L01_ERR;
+    if (NRF24L01_Read_Reg(CONFIG) != 0x0EU || NRF24L01_Read_Reg(SETUP_AW) != 0x03U ||
+        NRF24L01_Read_Reg(RF_CH) != pair.freq_channel ||
+        NRF24L01_Read_Buf(TX_ADDR, address, TX_ADR_WIDTH) == NRF24L01_ERR) return NRF24L01_ERR;
+    for (i = 0U; i < TX_ADR_WIDTH; ++i) {
+        if (address[i] != pair.addr[i]) return NRF24L01_ERR;
+    }
+    /* 保持待机，只有装入本次新载荷后才允许 CE 脉冲。 */
+    return 0U;
+}

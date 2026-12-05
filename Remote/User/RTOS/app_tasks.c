@@ -9,6 +9,8 @@
 #include "led.h"
 #include "oled.h"
 #include "systick.h"
+#include "app_radio.h"
+#include "app_services.h"
 
 volatile uint32_t g_slow_count;
 volatile uint32_t g_adc_sample_count;
@@ -17,12 +19,29 @@ volatile uint32_t g_adc_dropped_count;
 volatile uint32_t g_adc_stale_count;
 volatile uint32_t g_adc_timeout_count;
 volatile uint32_t g_adc_max_age_ticks;
+volatile uint32_t g_radio_max_frame_latency_ticks;
 volatile uint32_t g_radio_test_delay_ms;
 AdcFrame g_last_adc_frame;
 
 static void PublishUiSnapshot(uint8_t sampling_fault)
 {
+    static uint8_t previous_step = 0xFFU, pair_hint_timeout;
+    static TickType_t pairing_started;
     UiSnapshot snapshot = {0};
+    EventBits_t bits = 0U;
+    uint8_t hint;
+    if (previous_step != (uint8_t)pair.step) {
+        previous_step = (uint8_t)pair.step;
+        pairing_started = xTaskGetTickCount();
+        pair_hint_timeout = 0U;
+    }
+    AppPairHintUpdate(pair.step == STEP1);
+    if (xQueueReceive(g_pair_hint_queue, &hint, 0) == pdPASS && pair.step == STEP1 &&
+        (TickType_t)(xTaskGetTickCount() - pairing_started) >= pdMS_TO_TICKS(APP_PAIR_HINT_MS)) {
+        pair_hint_timeout = 1U; /* 提示不擅自改变无线地址、配对状态或控制数据。 */
+    }
+    snapshot.pair_hint_timeout = pair_hint_timeout;
+    snapshot.radio_ready = g_radio_hardware_ready;
     snapshot.pair_step = (uint8_t)pair.step;
     /* 本函数和无线收发在同一任务内执行，不会读到一半被另一任务改写。 */
     snapshot.online = NrfGetAckState(&snapshot.unlocked, &snapshot.low_battery);
@@ -30,6 +49,12 @@ static void PublishUiSnapshot(uint8_t sampling_fault)
     snapshot.tx_success = (g_radio_last_result == TX_OK);
     snapshot.tx_ok = g_radio_tx_ok;
     snapshot.tx_fail = g_radio_tx_fail;
+    if (snapshot.radio_ready) bits |= EVT_RADIO_READY;
+    if (pair.step == DONE) bits |= EVT_PAIRED;
+    if (snapshot.online) bits |= EVT_LINK_ONLINE;
+    if (sampling_fault) bits |= EVT_ADC_FAULT;
+    xEventGroupClearBits(g_system_events, EVT_SYSTEM_MASK & ~bits);
+    xEventGroupSetBits(g_system_events, bits);
     xQueueOverwrite(g_ui_queue, &snapshot);
 }
 
@@ -38,13 +63,14 @@ void AppRadioTask(void *argument)
     AdcFrame frame;
     KeyState keys;
     uint8_t packet[TX_PLOAD_WIDTH];
-    uint8_t result;
+    uint8_t result, previous_result = 0U;
     uint32_t previous_sequence = 0U;
     TickType_t age;
     (void)argument;
 
     /* 到这里调度器已运行，队列也已创建，才允许 DMA 中断唤醒任务。
      * main 仅配置 TIM4，没有启动；因此 ADC 现在还不会被触发。 */
+    AppRadioIrqInit();
     DMA_ClearITPendingBit(DMA1_IT_GL1);
     NVIC_ClearPendingIRQ(DMA1_Channel1_IRQn);
     NVIC_EnableIRQ(DMA1_Channel1_IRQn);
@@ -82,7 +108,13 @@ void AppRadioTask(void *argument)
         analyze_packet(frame.adc);  /* 原始 ADC 数值转换成协议中的油门/方向。 */
         WaitPairing();              /* 只有这个任务修改配对状态和无线寄存器。 */
         data_exchange(packet);     /* 每次按最新配对状态重新组包。 */
-        result = NRF24L01_TxPacket(packet); /* 复用第 0 关已有的有界超时驱动。 */
+        result = AppRadioTransfer(packet); /* 无线等待时任务阻塞，ADC 队列仍保留最新帧。 */
+        if (result != previous_result && result != TX_OK) {
+            AppLogSubmit(LOG_RADIO_ERROR, result, g_radio_irq_timeouts, g_radio_spurious_irqs);
+        }
+        previous_result = result;
+        age = xTaskGetTickCount() - frame.tick;
+        if (age > g_radio_max_frame_latency_ticks) g_radio_max_frame_latency_ticks = age;
         g_radio_last_result = result;
         if (result == TX_OK) {
             ++g_radio_tx_ok;
@@ -102,7 +134,8 @@ void AppSlowTask(void *argument)
 {
     (void)argument;
     for (;;) {
-        ++g_slow_count; /* 约每秒增加 10，断开飞机后也应持续增长。 */
+        ++g_slow_count; /* 默认约每秒增加 10；可用有限负载实验观察 Idle 下降。 */
+        if (g_cpu_test_load_ms) AppBoundedWork(g_cpu_test_load_ms);
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
@@ -174,6 +207,7 @@ void AppKeyTask(void *argument)
             first = 0U;
         }
         PollSlowTaskExperiment();
+        AppServicesPoll();
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10));
     }
 }
@@ -183,7 +217,8 @@ static BaseType_t UiDisplayChanged(const UiSnapshot *a, const UiSnapshot *b)
 {
     return a->pair_step != b->pair_step || a->online != b->online ||
            a->unlocked != b->unlocked || a->low_battery != b->low_battery ||
-           a->sampling_fault != b->sampling_fault;
+           a->sampling_fault != b->sampling_fault ||
+           a->pair_hint_timeout != b->pair_hint_timeout || a->radio_ready != b->radio_ready;
 }
 
 void AppUiTask(void *argument)
@@ -214,7 +249,7 @@ void AppUiTask(void *argument)
             displayed = current;
             first = 0U;
         }
-        if (current.sampling_fault) {
+        if (current.sampling_fault || !current.radio_ready) {
             LedColorSet(YELLOW);
         } else if (current.online && current.tx_success) {
             LedColorSet(GREEN);

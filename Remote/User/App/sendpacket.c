@@ -82,7 +82,7 @@ void data_exchange(uint8_t *dateBuff)
 
 //接收数据包
 /* 从 nRF24L01 的 RX FIFO 取出一包无人机回传的数据（ACK 载荷）。
- * 调用时机：NRF24L01_TxPacket() 发射成功（TX_OK 置位）之后调用，
+ * 调用时机：NRF24L01_FinishTx() 确认发送成功（TX_OK 置位）之后调用，
  *           也可以在别处主动轮询调用。函数不阻塞，没数据就立刻返回。
  *
  * 本函数是"尽力而为"的：任何一步条件不满足就静默返回，不报错、不等待，
@@ -162,9 +162,12 @@ void OledDisplayPairStatus(const UiSnapshot *snapshot)
 {
     if (snapshot->sampling_fault) {
         OledDisplayString(0,0,(u8 *)"ADC TIMEOUT");
+    } else if (!snapshot->radio_ready) {
+        OledDisplayString(0,0,(u8 *)"RADIO ERROR");
     } else if (snapshot->pair_step == STEP1) {
         OledDisplayChinese(0,2,pairing,3);
-        OledDisplayChinese(3,0,pairTips2,9);
+        if (snapshot->pair_hint_timeout) OledDisplayString(3,0,(u8 *)"PAIR TIMEOUT");
+        else OledDisplayChinese(3,0,pairTips2,9);
     } else if (snapshot->online && snapshot->pair_step == NOT) {
         OledDisplayChinese(0,2,pairNot,3);
         OledDisplayChinese(3,0,pairTips1,9);

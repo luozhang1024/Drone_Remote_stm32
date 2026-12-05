@@ -25,6 +25,8 @@ typedef struct {
     uint8_t low_battery;
     uint8_t sampling_fault;
     uint8_t tx_success;
+    uint8_t pair_hint_timeout;
+    uint8_t radio_ready;
     uint32_t tx_ok;
     uint32_t tx_fail;
 } UiSnapshot;
@@ -61,6 +63,7 @@ extern volatile uint32_t g_adc_dropped_count;
 extern volatile uint32_t g_adc_stale_count;
 extern volatile uint32_t g_adc_timeout_count;
 extern volatile uint32_t g_adc_max_age_ticks;
+extern volatile uint32_t g_radio_max_frame_latency_ticks;
 /* 调试时设为 50 可模拟无线任务过慢；默认 0，单位毫秒。 */
 extern volatile uint32_t g_radio_test_delay_ms;
 extern AdcFrame g_last_adc_frame;
